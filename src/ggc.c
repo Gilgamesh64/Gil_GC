@@ -33,38 +33,22 @@ static size_t heap_size = 0;
 //--------------------------------------GC CONFIG--------------------------------------
 
 static gc_debug_mode_t debug_mode = GC_DEBUG_NONE;
-static gc_cycle_mode_t cycle_mode = GC_MODE_BALANCED;
-static gc_growth_factor_t growth_factor = GC_GROW_ON_REQUEST;
-static gc_sweep_mode_t sweep_mode = GC_SWEEP_EAGER;
-static bool allow_interior_pointers = true;
-static bool disable_depth_pointer_search = false;
-static bool is_manual = false;
-static size_t max_heap_size = (size_t) - 1;
+void gc_set_debug_mode(gc_debug_mode_t gc_debug_mode){ debug_mode = gc_debug_mode; }
 
-void gc_set_debug_mode(gc_debug_mode_t gc_debug_mode){
-    debug_mode = gc_debug_mode;
-}
-void gc_set_cycle_mode(gc_cycle_mode_t gc_cycle_mode){
-    cycle_mode = gc_cycle_mode;
-}
-void gc_set_growth_factor(gc_growth_factor_t gc_growth_factor){
-    growth_factor = gc_growth_factor;
-}
-void gc_set_sweep_mode(gc_sweep_mode_t gc_sweep_mode){
-    sweep_mode = gc_sweep_mode;
-}
-void gc_disable_interior_ptr(void){
-    allow_interior_pointers = false;
-}
-void gc_disable_recursive_pointer_search(void){
-    disable_depth_pointer_search = true;
-}
-void gc_manual_mode(void){
-    is_manual = true;
-}
-void gc_set_max_heap_size(size_t size){
-    max_heap_size = size;
-}
+static gc_growth_factor_t growth_factor = GC_GROW_ON_REQUEST;
+void gc_set_growth_factor(gc_growth_factor_t gc_growth_factor){ growth_factor = gc_growth_factor; }
+
+static bool lazy_sweep = false;
+void use_lazy_sweep(void){ lazy_sweep = true; }
+
+static bool disable_interior_pointers = false;
+void gc_disable_interior_ptr(void){ disable_interior_pointers = true; }
+
+static bool disable_depth_ptr = false;
+void gc_disable_depth_ptr(void){ disable_depth_ptr = true; }
+
+static size_t max_heap_size = (size_t) - 1;
+void gc_set_max_heap_size(size_t size){ max_heap_size = size; }
 
 
 ///Prints a formatted line of text
@@ -172,6 +156,44 @@ bool gc_add_finalizer(void* ptr, gc_finalizer_t fn) {
 
     e -> ptr = block;
     e -> fn = fn;
+
+    e->next = finalizers_head;
+    finalizers_head = e;
+
+    return true;
+}
+
+static void dummy_finalizer(void* ptr){
+    if(debug_mode < GC_DEBUG_PEDANTIC)
+        print_error("Dummy finalizer called but debug mode is < GC_DEBUG_PEDANTIC");
+}
+
+/** Adds a finalizer that does nothing to the block
+  * \n
+  * Can be useful for debugging when is a finalizer called or if it fails
+  * GC_debug must be active and >= PEDANTIC in order to see something
+  * @param ptr of the block
+  * @return true if no error happened
+*/ 
+bool gc_add_dummy_finalizer(void* ptr) {
+    if(!ptr){
+        if(debug_mode) print_error("Null pointer inserted in function: gc_add_debug_finalizer(void* ptr)");
+        return false;
+    }
+
+    block_t* block = find_block_containing(ptr);
+    if(!block){
+        if(debug_mode >= GC_DEBUG_BASIC) print_error("No block found to bind a finalizer");
+        return false;
+    } 
+
+    block -> has_finalizer = true;
+
+    finalizer_entry_t* e = malloc(sizeof(finalizer_entry_t));
+    if(!e) return false;
+
+    e -> ptr = block;
+    e -> fn = &dummy_finalizer;
 
     e->next = finalizers_head;
     finalizers_head = e;
