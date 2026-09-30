@@ -59,6 +59,8 @@ void test_gc(){
     printf("********2 VAR OUT OF SCOPE, 1 NOT********\n");
     gc_print_heap();
     gc_cycle();
+    printf("here\n");
+
 }
 
 void run_tests(){
@@ -89,15 +91,7 @@ void greet(void* ptr){
 
 int main(){
     gc_set_debug_mode(GC_DEBUG_PARANOID);
-    int* a = gc_malloc(sizeof(int));
-    gc_add_finalizer(a, greet);
-    a = NULL;
-
-    double* b = gc_malloc(sizeof(double) * 4);
-    //gc_add_finalizer(b, greet);
-
-    gc_cycle();
-    gc_cycle();
+    run_tests();
 
     return 0;
 }

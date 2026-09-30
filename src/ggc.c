@@ -577,6 +577,7 @@ static void coalesce(block_t* block) {
         p->next = block->next;
         if (block->next)
             block->next->prev = p;
+        block = p;
     }
 }
 
