@@ -1,4 +1,5 @@
-#include "ggc.h"
+#include "gc.h"
+#include "gc_internal.h"
 #include <unistd.h>
 #include <stdio.h>
 #include <setjmp.h>
@@ -30,16 +31,22 @@ static void* heap_end = NULL;
 
 static size_t heap_size = 0;
 
-//--------------------------------------GC CONFIG--------------------------------------
 
-static gc_debug_mode_t debug_mode = GC_DEBUG_NONE;
-void gc_set_debug_mode(gc_debug_mode_t gc_debug_mode){ debug_mode = gc_debug_mode; }
+bool gc_debug_allocator_enabled = false;
+bool gc_debug_collector_enabled = false;
+bool gc_debug_finalizers_enabled = false;
+bool gc_debug_errors_enabled = false;
 
-static gc_growth_factor_t growth_factor = GC_GROW_ON_REQUEST;
-void gc_set_growth_factor(gc_growth_factor_t gc_growth_factor){ growth_factor = gc_growth_factor; }
-
-static bool lazy_sweep = false;
-void use_lazy_sweep(void){ lazy_sweep = true; }
+void gc_debug_allocator(void){ gc_debug_allocator_enabled = true; }
+void gc_debug_collector(void){ gc_debug_collector_enabled = true; }
+void gc_debug_finalizers(void) {gc_debug_finalizers_enabled = true; }
+void gc_debug_errors(void) {gc_debug_errors_enabled = true; }
+void gc_debug_all(void){
+    gc_debug_allocator_enabled = true;
+    gc_debug_collector_enabled = true;
+    gc_debug_finalizers_enabled = true;
+    gc_debug_errors_enabled = true;
+}
 
 static bool disable_interior_pointers = false;
 void gc_disable_interior_ptr(void){ disable_interior_pointers = true; }
@@ -50,11 +57,6 @@ void gc_disable_depth_ptr(void){ disable_depth_ptr = true; }
 static size_t max_heap_size = (size_t) - 1;
 void gc_set_max_heap_size(size_t size){ max_heap_size = size; }
 
-
-///Prints a formatted line of text
-static inline void print_debug(char* s){
-    printf("------%s------\n", s);
-}
 
 ///Prints a block, yes, that's it
 void print_block(const block_t* block){
@@ -71,37 +73,24 @@ void print_block(const block_t* block){
             block->free? "True" : "False", 
             block->marked ? "True" : "False"
         );
-    if(debug_mode >= GC_DEBUG_PEDANTIC){
-        printf("Has finalizer: %s \t Has Finalized: %s \n",
+    GC_LOG_FINALIZER("Has finalizer: %s \t Has Finalized: %s \n",
             block -> has_finalizer ? "True" : "False",
             block -> has_finalized ? "True" : "False"
         );
-    }
     printf("####################\n\n");
-}
-
-static void print_block_titled(const block_t* block, char* title){
-    printf("---\n%s\n", title);
-    print_block(block);
-}
-
-static void print_error(const char* msg){
-    printf("!!!!!!\n%s!!!!!!\n", msg);
 }
 
 ///Prints the entire heap
 void gc_print_heap(){
-    if(debug_mode >= GC_DEBUG_PEDANTIC){
-        printf("Current heap size: %zu \t Max heap size: %zu \t Head: %p,\t End: %p\n\n", 
-        heap_size, max_heap_size, heap_head, heap_end
-        ); 
-    } 
+    printf("Current heap size: %zu \t Max heap size: %zu \t Head: %p,\t End: %p\n\n", 
+                    heap_size, max_heap_size, heap_head, heap_end);
+    
     if(!heap_head){
-        print_error("Empty heap");
+        GC_LOG_ERROR("Head is null\n");
         return;
     } 
 
-    print_debug("HEAP START");
+    printf("------ HEAP START ------\n");
     block_t* current = heap_head;
     while(current){
         print_block(current);
@@ -122,7 +111,8 @@ static finalizer_entry_t* finalizers_head;
 void gc_print_finalizers(){
     finalizer_entry_t* curr = finalizers_head;
     while(curr){
-        print_block_titled(curr -> ptr, "Found Finalizer within:");
+        GC_LOG_FINALIZER("Found Finalizer within: \n");
+        GC_INSPECT_BLOCK_FINALIZER(curr -> ptr);
         curr = curr -> next;
     }
 }
@@ -139,20 +129,23 @@ static block_t* find_block_containing(const void* ptr);
 */
 bool gc_add_finalizer(void* ptr, gc_finalizer_t fn) {
     if(!ptr || !fn){
-        if(debug_mode) print_error("Invald arguments for add_finalizer(ptr, func(void*))");
+        GC_LOG_ERROR("Invald arguments for add_finalizer(ptr, func(void*))\n");
         return false;
     }
 
     block_t* block = find_block_containing(ptr);
     if(!block){
-        if(debug_mode >= GC_DEBUG_BASIC) print_error("No block found to bind a finalizer");
+        GC_LOG_ERROR("No block found to bind a finalizer\n");
         return false;
     } 
 
     block -> has_finalizer = true;
 
     finalizer_entry_t* e = malloc(sizeof(finalizer_entry_t));
-    if(!e) return false;
+    if(!e){
+        GC_LOG_ERROR("STD malloc failed\n");
+        return false;
+    } 
 
     e -> ptr = block;
     e -> fn = fn;
@@ -164,8 +157,7 @@ bool gc_add_finalizer(void* ptr, gc_finalizer_t fn) {
 }
 
 static void dummy_finalizer(void* ptr){
-    if(debug_mode < GC_DEBUG_PEDANTIC)
-        print_error("Dummy finalizer called but debug mode is < GC_DEBUG_PEDANTIC");
+    GC_LOG_FINALIZER("Dummy finalizer called\n");
 }
 
 /** Adds a finalizer that does nothing to the block
@@ -177,13 +169,13 @@ static void dummy_finalizer(void* ptr){
 */ 
 bool gc_add_dummy_finalizer(void* ptr) {
     if(!ptr){
-        if(debug_mode) print_error("Null pointer inserted in function: gc_add_debug_finalizer(void* ptr)");
+        GC_LOG_ERROR("Null pointer inserted in function: gc_add_debug_finalizer(void* ptr)\n");
         return false;
     }
 
     block_t* block = find_block_containing(ptr);
     if(!block){
-        if(debug_mode >= GC_DEBUG_BASIC) print_error("No block found to bind a finalizer");
+        GC_LOG_ERROR("No block found to bind a finalizer\n");
         return false;
     } 
 
@@ -210,9 +202,8 @@ bool gc_call_finalizer(block_t* block){
     finalizer_entry_t* curr = finalizers_head;
     while(curr){
         if(curr -> ptr == block){
-            if(debug_mode >= GC_DEBUG_PARANOID){
-                print_block_titled(block, "Calling Finalizer on");
-            }
+            GC_LOG_FINALIZER("Calling finalizer on:\n");
+            GC_INSPECT_BLOCK_FINALIZER(block);
             curr -> fn(block);
             block -> has_finalized = true;
             return true;
@@ -232,9 +223,8 @@ bool gc_remove_finalizer(block_t* block){
     if(finalizers_head -> ptr == block){
         free(finalizers_head);
         finalizers_head = NULL;
-        if(debug_mode >= GC_DEBUG_PARANOID){
-            print_block_titled(block, "Removing Finalizer from");
-        }
+        GC_LOG_FINALIZER("Removing finalizer from:\n");
+        GC_INSPECT_BLOCK_FINALIZER(block);
         return true;
     }
     finalizer_entry_t* curr = finalizers_head;
@@ -243,9 +233,8 @@ bool gc_remove_finalizer(block_t* block){
             finalizer_entry_t* tmp = curr -> next;
             curr -> next = curr -> next -> next;
             free(tmp);
-            if(debug_mode >= GC_DEBUG_PARANOID){
-                print_block_titled(block, "Removing Finalizer from");
-            }   
+            GC_LOG_FINALIZER("Removing Finalizer from:\n");
+            GC_INSPECT_BLOCK_FINALIZER(block); 
             return true;
         }
         curr = curr -> next;
@@ -257,11 +246,7 @@ bool gc_realloc_finalizer(block_t* old, block_t* new){
     finalizer_entry_t* curr = finalizers_head;
     while(curr){
         if(curr -> ptr == old){
-            if(debug_mode >= GC_DEBUG_PARANOID){
-                print_debug("Reallocating Finalizer");
-                print_block_titled(old, "From:");
-                print_block_titled(new, "To:");
-            }
+            GC_LOG_FINALIZER("Relocating finalizer\n");
             curr -> ptr = new;
             return true;
         }
@@ -275,7 +260,6 @@ bool gc_realloc_finalizer(block_t* old, block_t* new){
 static void* stack_bottom;
 __attribute__((constructor)) void before_main() {
     stack_bottom = __builtin_frame_address(0);
-    //printf("Stack bottom: %p\n", stack_bottom);
 }
 
 
@@ -302,12 +286,10 @@ static void* request_from_os(const size_t size) {
     if (sbrk(size) == (void* ) -1)  //allocate the chunk of memory and verify its validity
         return NULL;                //Don't question '(void* ) -1' it's sbrk being wacky
 
-    if(debug_mode >= GC_DEBUG_PARANOID){
-        print_debug("Extending heap");
-        printf("by: %zu \nfrom (bytes): %zu \t to (bytes) :%zu\nfrom (ptr): %p \t to (ptr): %p\n\n", 
+    GC_LOG_ALLOC("EXTENDING HEAP\n", 
+            "by: %zu \nfrom (bytes): %zu \t to (bytes) :%zu\nfrom (ptr): %p \t to (ptr): %p\n\n", 
             size, heap_size, heap_size + size, p, (char* ) p + size
         );
-    }
     heap_size += size;
     
     return p;
@@ -320,7 +302,6 @@ static void* request_from_os(const size_t size) {
   * @return  pointer to the first element of the newly allocated block 
 */
 static block_t* extend_heap(const size_t size) {
-    //TODO check heap growth factor
     block_t* block = request_from_os(sizeof(block_t) + size);   //header + actual size
     if (!block) return NULL;
 
@@ -354,9 +335,8 @@ static block_t* find_free_block(const size_t size) {
 
     while (current) {
         if (current->free && current->size >= size){
-            if(debug_mode >= GC_DEBUG_PARANOID){
-                print_block_titled(current, "Found free block:\n");
-            }
+            GC_LOG_ALLOC("Found free block:\n");
+            GC_INSPECT_BLOCK_ALLOCATOR(current);
             return current;
         }
         current = current->next;
@@ -366,7 +346,7 @@ static block_t* find_free_block(const size_t size) {
 }
 
 /** Utility to exclude all pointers that surely are not heap allocated
-  * It's not precise to further scan is required:
+  * It's not precise so further scan is required:
   * @see is_allocated()
   * @param pointer to scan
   * @return true if pointer is out of heap bounds
@@ -464,9 +444,9 @@ void* gc_malloc(size_t size) {
         block->free = false;
         try_split_block(block, size);
     }
-    if(debug_mode >= GC_DEBUG_PEDANTIC){
-        print_block_titled(block, "New allocated block:");
-    } 
+
+    GC_LOG_ALLOC("New allocated block:\n");
+    GC_INSPECT_BLOCK_ALLOCATOR(block);
 
     return (void* )(block + 1);     //returns the allocated block without the header
 }
@@ -626,7 +606,7 @@ bool gc_free(const void* ptr) {
     block_t* block = (block_t*)ptr - 1;     //retrieve block header
 
     if(!is_allocated(block)){               //TODO: make more polite
-        if(debug_mode >= GC_DEBUG_BASIC) printf("EROOOR TRIED TO FREE RANDOM ASS POINTER! \nPointer %p was not allocated via gc_malloc() \nYOU STOOPID\n\n", ptr);
+        GC_LOG_ALLOC("EROOOR TRIED TO FREE RANDOM ASS POINTER! \nPointer %p was not allocated via gc_malloc() \nYOU STOOPID\n\n", ptr);
         return false;
     }
     gc_free_no_sanitize(block);
@@ -677,16 +657,15 @@ static void try_mark(const uintptr_t* ptr){
 
     if(!candidate -> marked){
         candidate -> marked = true;
-        if(debug_mode >= GC_DEBUG_BASIC){
-            print_block_titled(candidate, "MARKING:");
-        }
+        GC_LOG_COLLECTOR("Marked block:\n");
+        GC_INSPECT_BLOCK_COLLECTOR(candidate);
         mark_contents(candidate);
     }
 }
 
 ///Performs the full mark phase scanning stack, heap, registers and .data segment
 static void gc_mark(){
-    if(debug_mode >= GC_DEBUG_BASIC) print_debug("MARK PHASE STARTED");
+    GC_LOG_COLLECTOR("------ MARK PHARSE STARTED ------\n");
     //stack scanning
     void* stack_top = __builtin_frame_address(0);
 
@@ -713,13 +692,13 @@ static void gc_mark(){
     // globals (.data + .bss scanning)
     scan_range(&__data_start, &_end);
 
-    if(debug_mode >= GC_DEBUG_BASIC) printf("------MARK PHASE ENDED------\n\n");
+    GC_LOG_COLLECTOR("------MARK PHASE ENDED------\n\n");
 
 }
 
 ///Perform the sweep phase, clearing non marked blocks
 static void gc_sweep(){
-    if(debug_mode >= GC_DEBUG_BASIC) print_debug("SWEEP PHASE STARTED");
+    GC_LOG_COLLECTOR("------ SWEEP PHASE STARTED ------\n");
     block_t* current = heap_head;
     while(current){
         if(!current -> free && !current -> marked){
@@ -728,9 +707,8 @@ static void gc_sweep(){
                 gc_call_finalizer(current);
             }
             else{
-                if(debug_mode >= GC_DEBUG_BASIC){
-                    print_block_titled(current, "SWEEPING:");
-                }
+                GC_LOG_COLLECTOR("SWEEPING BLOCK:\n");
+                GC_INSPECT_BLOCK_COLLECTOR(current);
                 gc_free_no_sanitize(current);
             }
             
@@ -738,14 +716,14 @@ static void gc_sweep(){
         current -> marked = false;
         current = current -> next;
     }
-    if(debug_mode >= GC_DEBUG_BASIC) printf("------SWEEP PHASE ENDED------\n\n");
+    GC_LOG_COLLECTOR("------SWEEP PHASE ENDED------\n\n");
 }
 
 ///Performs a full cycle, if gc_debug flag is active performs performance checks
 void gc_cycle(){
     if(heap_head == NULL) return;
     
-    if(debug_mode < GC_DEBUG_BASIC){
+    if(!gc_debug_allocator){
         gc_mark();
         gc_sweep();
     }
@@ -754,7 +732,7 @@ void gc_cycle(){
 
         clock_gettime(CLOCK_MONOTONIC, &start);
 
-        if(debug_mode >= GC_DEBUG_BASIC) print_debug("GC CYCLE STARTED");
+        GC_LOG_COLLECTOR("GC CYCLE STARTED\n");
         
         gc_mark();
 
@@ -773,7 +751,7 @@ void gc_cycle(){
             (end.tv_sec - mark.tv_sec) +
             ((end.tv_nsec - mark.tv_nsec) / 1e9);
 
-        print_debug("GC CYCLE ENDED");
+        GC_LOG_COLLECTOR("GC CYCLE ENDED\n");
 
         printf("\n--------Performance: --------\nTotal: %f\tMark: %f\t Sweep: %f\n\n", tot, mark_time, sweep_time);
     }

@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include "ggc.h"
+#include "gc.h"
 #include <stdlib.h>
 
 typedef struct test{
@@ -90,7 +90,7 @@ void greet(void* ptr){
 }
 
 int main(){
-    gc_set_debug_mode(GC_DEBUG_PARANOID);
+    gc_debug_all();
     run_tests();
 
     return 0;
