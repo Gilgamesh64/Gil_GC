@@ -74,7 +74,7 @@ static void print_block(const block_t* block);
 
 // --------------- FINALIZER ---------------  
 
-static void gc_print_finalizers();
+static void gc_print_finalizers(void);
 static void dummy_finalizer(void* ptr);
 static bool gc_call_finalizer(block_t* block);
 static bool gc_remove_finalizer(block_t* block);
@@ -100,8 +100,8 @@ static void gc_free_no_sanitize(block_t* block);
 static void try_mark(const uintptr_t* ptr);
 static void scan_range(void* start, void* end);
 static void mark_contents(const block_t* block);
-static void gc_mark();
-static void gc_sweep();
+static void gc_mark(void);
+static void gc_sweep(void);
 
 
 ///Retrieves the stack bottom by running this function before main in order to take the max possible stack address
@@ -257,7 +257,7 @@ void* gc_realloc(void* ptr, size_t new_size){
 
 
 ///Prints the entire heap
-void gc_print_heap(){
+void gc_print_heap(void){
     printf("Current heap size: %zu \t Max heap size: %zu \t Head: %p,\t End: %p\n\n", 
                     heap_size, max_heap_size, heap_head, heap_end);
     
@@ -530,7 +530,7 @@ static void print_block(const block_t* block){
 // --------------- COLLRCTOR PUBLIC --------------- 
 
 ///Performs a full cycle, if gc_debug flag is active performs performance checks
-void gc_cycle(){
+void gc_cycle(void){
     if(heap_head == NULL) return;
     
     if(!gc_debug_allocator_enabled){
@@ -617,7 +617,7 @@ static void try_mark(const uintptr_t* ptr){
 }
 
 ///Performs the full mark phase scanning stack, heap, registers and .data segment
-static void gc_mark(){
+static void gc_mark(void){
     GC_LOG_COLLECTOR("------ MARK PHARSE STARTED ------\n");
     //stack scanning
     void* stack_top = __builtin_frame_address(0);
@@ -650,7 +650,7 @@ static void gc_mark(){
 }
 
 ///Perform the sweep phase, clearing non marked blocks
-static void gc_sweep(){
+static void gc_sweep(void){
     GC_LOG_COLLECTOR("------ SWEEP PHASE STARTED ------\n");
     block_t* current = heap_head;
     while(current){
@@ -749,7 +749,7 @@ bool gc_add_dummy_finalizer(void* ptr) {
 
 // --------------- FINALIZER PRIVATE --------------- 
 
-static void gc_print_finalizers(){
+static void gc_print_finalizers(void){
     finalizer_entry_t* curr = finalizers_head;
     while(curr){
         GC_LOG_FINALIZER("Found Finalizer within: \n");
