@@ -43,6 +43,9 @@ typedef struct finalizer_entry {
 static finalizer_entry_t* finalizers_head;
 
 
+
+// --------------- CUSTOMIZATIONS --------------- 
+
 bool gc_debug_allocator_enabled = false;
 bool gc_debug_collector_enabled = false;
 bool gc_debug_finalizers_enabled = false;
@@ -69,19 +72,10 @@ static size_t max_heap_size = (size_t) - 1;
 void gc_set_max_heap_size(size_t size){ max_heap_size = size; }
 
 
-static void print_block(const block_t* block);
-
-
-// --------------- FINALIZER ---------------  
-
-static void gc_print_finalizers(void);
-static void dummy_finalizer(void* ptr);
-static bool gc_call_finalizer(block_t* block);
-static bool gc_remove_finalizer(block_t* block);
-static bool gc_realloc_finalizer(block_t* old, block_t* new);
 
 
 // --------------- ALLOCATOR --------------- 
+
 static inline size_t align8(const size_t s);
 static inline bool maybe_pointer(uintptr_t p);
 static inline bool is_out_of_heap(const void* p);
@@ -93,7 +87,7 @@ static bool is_allocated(const block_t* block);
 static void try_split_block(block_t* block, size_t size);
 static void coalesce(block_t* block);
 static void gc_free_no_sanitize(block_t* block);
-
+static void print_block(const block_t* block);
 
 // --------------- COLLECTOR --------------- 
 
@@ -104,11 +98,48 @@ static void gc_mark(void);
 static void gc_sweep(void);
 
 
+// --------------- FINALIZER ---------------  
+
+static void gc_print_finalizers(void);
+static void dummy_finalizer(void* ptr);
+static bool gc_call_finalizer(block_t* block);
+static bool gc_remove_finalizer(block_t* block);
+static bool gc_realloc_finalizer(block_t* old, block_t* new);
+
+
+
 ///Retrieves the stack bottom by running this function before main in order to take the max possible stack address
 __attribute__((constructor)) void before_main() {
     stack_bottom = __builtin_frame_address(0);
 }
 
+
+
+
+///Prints a block, yes, that's it
+static void print_block(const block_t* block){
+    printf("####################\n");
+
+    printf("Block Address: %p \t Data Address: %p \t Next: %p \n", 
+            block, 
+            block + 1, 
+            block->next
+        );
+    printf("Data Size: %zd \t Total Size: %zd \nFree: %s \t Marked: %s \n",
+            block->size, 
+            block->size + sizeof (block_t), 
+            block->free? "True" : "False", 
+            block->marked ? "True" : "False"
+        );
+    if(gc_debug_finalizers_enabled){
+        printf("Has finalizer: %s \t Has Finalized: %s\n",
+            block -> has_finalizer ? "True" : "False",
+            block -> has_finalized ? "True" : "False"
+        );
+    }
+    
+    printf("####################\n\n");
+}
 
 
 
@@ -118,13 +149,15 @@ __attribute__((constructor)) void before_main() {
 // --------------- ALLOCATOR PUBLIC --------------- 
 
 /** Allocates a chunk of memory on the heap 
-  * Shuld check if the return value is not NULL
+  * Caller should check if the return value is not NULL
   * @param size to allocate
   * @return pointer to the allocated chunk or NULL if failed to allocate
 */
 void* gc_malloc(size_t size) {
-    if (size == 0)
+    if (size == 0){
+        GC_LOG_ALLOC("Size == 0 in function: 'gc_malloc'");
         return NULL;
+    }
 
     size = align8(size);
     block_t* block = find_free_block(size);
@@ -135,10 +168,12 @@ void* gc_malloc(size_t size) {
             return NULL;           //malloc should return NULL
     } else {                       //use existing block
         block->free = false;
+        block->has_finalizer = false;
+        block->has_finalized = false;
         try_split_block(block, size);
     }
 
-    GC_LOG_ALLOC("New allocated block:\n");
+    GC_LOG_ALLOC("function: 'gc_malloc' successfully allocated a block: ");
     GC_INSPECT_BLOCK_ALLOCATOR(block);
 
     return (void* )(block + 1);     //returns the allocated block without the header
@@ -152,16 +187,22 @@ void* gc_malloc(size_t size) {
   * @return pointer to the allocated chunk or NULL if failed to allocate
 */
 void* gc_calloc(size_t element_number, size_t element_size){
-    if(element_number == 0 || element_size == 0)
+    if(element_number == 0 || element_size == 0){
+        GC_LOG_ALLOC("number or size == 0 in function: 'gc_calloc'");
         return NULL;
+    }
 
     if (element_size != 0 && element_number > SIZE_MAX / element_size) {
+        GC_LOG_ERROR("size overflow in function: 'gc_calloc'");
         return NULL; // overflow
     }
 
     size_t total = element_number * element_size;
     void* ptr = gc_malloc(total);
-    if (!ptr) return NULL;
+    if (!ptr){
+      GC_LOG_ERROR("cannot allocate in function: 'gc_calloc'");
+      return NULL;
+    } 
 
     memset(ptr, 0, total);
     return ptr;
@@ -175,23 +216,31 @@ void* gc_calloc(size_t element_number, size_t element_size){
   * @return new location of the pointer
 */
 void* gc_realloc(void* ptr, size_t new_size){
-    if (ptr == NULL)
+    if (ptr == NULL){
+        GC_LOG_ALLOC("calling 'gc_malloc' from 'gc_realloc' since ptr is null");
         return gc_malloc(new_size);
+    }
 
     if (new_size == 0) {
+        GC_LOG_ALLOC("calling 'gc_free' from 'gc_realloc' since size == 0");
         gc_free_no_sanitize(ptr);
         return NULL;
     }
 
-    if(is_out_of_heap(ptr))
+    if(is_out_of_heap(ptr)){
+        GC_LOG_ERROR("ptr is out of heap in function: 'gc_realloc'");
         return NULL;
-
+    }
+       
     block_t* block = (block_t*)ptr - 1;
 
-    if(!is_allocated(block) || block -> free)
+    if(!is_allocated(block) || block -> free){
+        GC_LOG_ERROR("ptr is not heap allocated or already free in function: 'gc_realloc'");
         return NULL;
+    }
     
     if(block -> size >= new_size){
+        GC_LOG_ALLOC("function: 'gc_realloc' was able to shrink the block in place");
         try_split_block(block, new_size);
         return ptr;
     }
@@ -204,6 +253,8 @@ void* gc_realloc(void* ptr, size_t new_size){
         left->free && right->free &&
         (left->size + block->size + right->size + 2*sizeof(block_t)) >= new_size) {
         left -> free = false;
+        left -> has_finalizer = block -> has_finalizer;
+        left -> has_finalized = block -> has_finalized;
         left->size += block->size + right->size + 2*sizeof(block_t);
         left->next = right->next;
         if (left->next)
@@ -214,6 +265,9 @@ void* gc_realloc(void* ptr, size_t new_size){
         memmove((void*)(left + 1), ptr, block->size);
         
         if(block -> has_finalizer) gc_realloc_finalizer(block, left);
+
+        GC_LOG_ALLOC("function: 'gc_realloc' was able to expand the block in place merging both sides");
+        GC_INSPECT_BLOCK_ALLOCATOR(left);
 
         return (void*)(left + 1);
     }
@@ -227,6 +281,9 @@ void* gc_realloc(void* ptr, size_t new_size){
             block->next->prev = block;
         try_split_block(right, new_size);
 
+        GC_LOG_ALLOC("function: 'gc_realloc' was able to expand the block in place merging right");
+        GC_INSPECT_BLOCK_ALLOCATOR(ptr);
+
         return ptr;
     }
 
@@ -234,6 +291,8 @@ void* gc_realloc(void* ptr, size_t new_size){
     if (left && left->free &&
         (left->size + block->size + sizeof(block_t)) >= new_size) {
         left -> free = false;
+        left -> has_finalizer = block -> has_finalizer;
+        left -> has_finalized = block -> has_finalized;
         left->size += block->size + sizeof(block_t);
         left->next = block->next;
         if (left->next)
@@ -243,17 +302,59 @@ void* gc_realloc(void* ptr, size_t new_size){
         memmove((void*)(left + 1), ptr, block->size);
 
         if(block -> has_finalizer) gc_realloc_finalizer(block, left);
+        
+        GC_LOG_ALLOC("function: 'gc_realloc' was able to expand the block in place merging left");
+        GC_INSPECT_BLOCK_ALLOCATOR(left);
 
         return (void*)(left + 1);
     }
 
     void* new_location = gc_malloc(new_size);
-    if (!new_location)
+    if (!new_location){
+        GC_LOG_ALLOC("reallocation with 'gc_malloc' failed in function: 'gc_realloc'");
         return NULL;
+    }
+
     memcpy(new_location, ptr, MIN(block -> size, new_size));
-    gc_free(ptr);
+    gc_free_no_sanitize(ptr);
+
+    GC_LOG_ALLOC("function: 'gc_realloc' was able to reallocate block by performing 'gc_malloc' and 'gc_free'");
+    GC_INSPECT_BLOCK_ALLOCATOR( (block_t* ) new_location - 1);
+
     return new_location;
 }
+
+
+
+/** Returns memory back to the allocator
+  * It does NOT eliminate the contents of the memory chunk until it is over written
+  * using a freed pointer will work unless the allocator writes something over the memory chunk
+  * it is then UNDEFINED BEHAVIOUR and should not be done
+  * @param ptr to free, if not heap allocated by gc_malloc() function will return before seg faults
+  * @return true if freed correctly, otherwise false 
+*/
+bool gc_free(const void* ptr) {
+    if (!ptr){
+        GC_LOG_ALLOC("ptr is null in funtion: 'gc_free'");
+        return false;
+    }
+
+    block_t* block = (block_t*)ptr - 1;     //retrieve block header
+
+    if(!is_allocated(block)){               //TODO: make more polite
+        GC_LOG_ALLOC("EROOOR TRIED TO FREE RANDOM ASS POINTER! \nPointer %p was not allocated via gc_malloc() \nYOU STOOPID\n", ptr);
+        return false;
+    }
+
+    GC_LOG_ALLOC("block is being freed successfully in function: 'gc_free'");
+    GC_INSPECT_BLOCK_ALLOCATOR(block);
+
+
+    gc_free_no_sanitize(block);
+
+    return true;
+}
+
 
 
 ///Prints the entire heap
@@ -262,7 +363,7 @@ void gc_print_heap(void){
                     heap_size, max_heap_size, heap_head, heap_end);
     
     if(!heap_head){
-        GC_LOG_ERROR("Head is null\n");
+        GC_LOG_ALLOC("Head is null in function: 'print_heap'");
         return;
     } 
 
@@ -293,6 +394,28 @@ static inline size_t align8(const size_t s) {
     return (s + 7) & ~((size_t)7);
 }
 
+
+/** Utility to exclude all pointers that surely are not heap allocated
+  * It's not precise so further scan is required:
+  * @see is_allocated()
+  * @param pointer to scan
+  * @return true if pointer is out of heap bounds
+*/
+static inline bool is_out_of_heap(const void* p){
+    return p < (void*) heap_head || p > heap_end;
+}
+
+
+
+/** Utility to exclude candidate pointers that are not pointer-like aligned 
+  * 
+*/
+static inline bool maybe_pointer(uintptr_t p) {
+    return (p % sizeof(void*) == 0);
+}
+
+
+
 /** Requests a chunk of memory from the os
   * @param size of the chunk
   * @return a void* to the first address
@@ -303,7 +426,7 @@ static void* request_from_os(const size_t size) {
         return NULL;                //Don't question '(void* ) -1' it's sbrk being wacky
 
     GC_LOG_ALLOC(
-        "EXTENDING HEAP\nby: %zu \nfrom (bytes): %zu \t to (bytes): %zu\nfrom (ptr): %p \t to (ptr): %p\n\n",
+        "EXTENDING HEAP\nby: %zu \nfrom (bytes): %zu \t to (bytes): %zu\nfrom (ptr): %p \t to (ptr): %p\n",
         size,
         heap_size,
         heap_size + size,
@@ -316,6 +439,8 @@ static void* request_from_os(const size_t size) {
     return p;
 }
 
+
+
 /** Allocate a new block by requesting memory from the OS.
   * @see void* request_from_os(size_t size)   
   * the returned pointer is inserted at the end of the doubly-linked list.
@@ -324,8 +449,10 @@ static void* request_from_os(const size_t size) {
 */
 static block_t* extend_heap(const size_t size) {
     block_t* block = request_from_os(sizeof(block_t) + size);   //header + actual size
-    if (!block) return NULL;
-
+    if (!block){
+        GC_LOG_ERROR("failed to request memory from the OS");
+        return NULL;
+    }
     block->size = size;
     block->free = false;
     block -> marked = false;
@@ -346,6 +473,8 @@ static block_t* extend_heap(const size_t size) {
     return block;
 }
 
+
+
 /** Scans the heap searching for the FIRST free block
   * first fit policy
   * @param size to allocate
@@ -356,7 +485,7 @@ static block_t* find_free_block(const size_t size) {
 
     while (current) {
         if (current->free && current->size >= size){
-            GC_LOG_ALLOC("Found free block:\n");
+            GC_LOG_ALLOC("Found free block");
             GC_INSPECT_BLOCK_ALLOCATOR(current);
             return current;
         }
@@ -366,62 +495,7 @@ static block_t* find_free_block(const size_t size) {
     return NULL;
 }
 
-/** Utility to exclude all pointers that surely are not heap allocated
-  * It's not precise so further scan is required:
-  * @see is_allocated()
-  * @param pointer to scan
-  * @return true if pointer is out of heap bounds
-*/
-static inline bool is_out_of_heap(const void* p){
-    return p < (void*) heap_head || p > heap_end;
-}
 
-/** Utility to exclude candidate pointers that are not pointer-like aligned 
-  * 
-*/
-static inline bool maybe_pointer(uintptr_t p) {
-    return (p % sizeof(void*) == 0);
-}
-
-/** Splits block if it is 8B bigger then required
-  * @param block maybe too big
-  * @param size you wish the block to be near to
-*/
-static void try_split_block(block_t* block, size_t size){
-    if (block->size >= size + sizeof(block_t) + 8) {
-        /* block + 1 returns the data part of the block (without header)
-           pointer arithmetic is based on the size of the type, adding 1 to block moves the pointer by sizeof(block_t), leaving out the header
-           casting to char* unlocks 1B pointer arithmetic instead of sizeof(block_t) based one
-           adding size we actually allocate the block
-           we then have to cast it back to block_t*
-        */
-        block_t* new_block = (block_t *)((char *)(block + 1) + size); 
-        new_block->size = block->size - size - sizeof(block_t);
-        new_block->free = true;
-        new_block -> marked = false;
-        new_block->next = block->next;
-        new_block->prev = block;
-        if (new_block->next)
-            new_block->next->prev = new_block;
-        block->next = new_block;
-        block->size = size;
-    }
-}
-
-/** Checks if the block is allocated by gc_malloc()
-  * Should usually be called after previous boundary check
-  * @see is_out_of_heap()
-  * @param block to check
-  * @return true if the block is allocated, false otherwise
-*/
-static bool is_allocated(const block_t* block){
-    block_t* current = heap_head;
-    while (current) {
-        if(!current -> free && current == block) return true;
-        current = current->next;
-    }
-    return false;
-}
 
 /** Retrieves a block containing a pointer, it's similar to:
   * @see is_allocated but allows pointer arithmetic
@@ -445,10 +519,63 @@ static block_t* find_block_containing(const void* ptr) {
     return NULL;
 }
 
+
+
+/** Checks if the block is allocated by gc_malloc()
+  * Should usually be called after previous boundary check
+  * @see is_out_of_heap()
+  * @param block to check
+  * @return true if the block is allocated, false otherwise
+*/
+static bool is_allocated(const block_t* block){
+    block_t* current = heap_head;
+    while (current) {
+        if(!current -> free && current == block) return true;
+        current = current->next;
+    }
+    return false;
+}
+
+
+
+/** Splits block if it is 8B bigger then required
+  * @param block maybe too big
+  * @param size you wish the block to be near to
+*/
+static void try_split_block(block_t* block, size_t size){
+    if (block->size >= size + sizeof(block_t) + 8) {
+        /* block + 1 returns the data part of the block (without header)
+           pointer arithmetic is based on the size of the type, adding 1 to block moves the pointer by sizeof(block_t), leaving out the header
+           casting to char* unlocks 1B pointer arithmetic instead of sizeof(block_t) based one
+           adding size we actually allocate the block
+           we then have to cast it back to block_t*
+        */
+        block_t* new_block = (block_t *)((char *)(block + 1) + size); 
+        new_block->size = block->size - size - sizeof(block_t);
+        new_block->free = true;
+        new_block->has_finalizer = false;
+        new_block->has_finalized = false;
+        new_block -> marked = false;
+        new_block->next = block->next;
+        new_block->prev = block;
+        if (new_block->next)
+            new_block->next->prev = new_block;
+        block->next = new_block;
+        block->size = size;
+    }
+}
+
+
+
+
+
 /** Attempt to merge adjacent free blocks to reduce fragmentation
   * @param free block to merge  
 */
 static void coalesce(block_t* block) {
+    if(!block->free)
+        return;
+
     while(block->next && block->next->free) {
         block_t* n = block->next;
         block->size += sizeof(block_t) + n->size;
@@ -469,6 +596,7 @@ static void coalesce(block_t* block) {
     }
 }
 
+
 /** Free called internally if you are sure the block is valid
   * @param block to free
 */
@@ -478,50 +606,8 @@ static void gc_free_no_sanitize(block_t* block){
     coalesce(block);
 }
 
-/** Returns memory back to the allocator
-  * It does NOT eliminate the contents of the memory chunk until it is over written
-  * using a freed pointer will work unless the allocator writes something over the memory chunk
-  * it is then UNDEFINED BEHAVIOUR and should not be done
-  * @param ptr to free, if not heap allocated by gc_malloc() function will return before seg faults
-  * @return true if freed correctly, otherwise false 
-*/
-bool gc_free(const void* ptr) {
-    if (!ptr)
-        return false;
-
-    block_t* block = (block_t*)ptr - 1;     //retrieve block header
-
-    if(!is_allocated(block)){               //TODO: make more polite
-        GC_LOG_ALLOC("EROOOR TRIED TO FREE RANDOM ASS POINTER! \nPointer %p was not allocated via gc_malloc() \nYOU STOOPID\n\n", ptr);
-        return false;
-    }
-    gc_free_no_sanitize(block);
-
-    return true;
-}
 
 
-///Prints a block, yes, that's it
-static void print_block(const block_t* block){
-    printf("####################\n");
-
-    printf("Block Address: %p \t Data Address: %p \t Next: %p \n", 
-            block, 
-            block + 1, 
-            block->next
-        );
-    printf("Data Size: %zd \t Total Size: %zd \nFree: %s \t Marked: %s \n",
-            block->size, 
-            block->size + sizeof (block_t), 
-            block->free? "True" : "False", 
-            block->marked ? "True" : "False"
-        );
-    GC_LOG_FINALIZER("Has finalizer: %s \t Has Finalized: %s \n",
-            block -> has_finalizer ? "True" : "False",
-            block -> has_finalized ? "True" : "False"
-        );
-    printf("####################\n\n");
-}
 
 
 // --------------- COLLECTOR --------------- 
@@ -542,7 +628,7 @@ void gc_cycle(void){
 
         clock_gettime(CLOCK_MONOTONIC, &start);
 
-        GC_LOG_COLLECTOR("GC CYCLE STARTED\n");
+        GC_LOG_COLLECTOR("GC CYCLE STARTED");
         
         gc_mark();
 
@@ -561,7 +647,7 @@ void gc_cycle(void){
             (end.tv_sec - mark.tv_sec) +
             ((end.tv_nsec - mark.tv_nsec) / 1e9);
 
-        GC_LOG_COLLECTOR("GC CYCLE ENDED\n");
+        GC_LOG_COLLECTOR("GC CYCLE ENDED");
 
         printf("\n--------Performance: --------\nTotal: %f\tMark: %f\t Sweep: %f\n\n", tot, mark_time, sweep_time);
     }
@@ -570,24 +656,7 @@ void gc_cycle(void){
 
 //  --------------- COLLRCTOR PRIVATE --------------- 
 
-/** Scans a range of pointers calling try_mark() on each candidate
-  * @param start of the range
-  * @param end of the range
-*/
-static void scan_range(void* start, void* end) {
-    for (uintptr_t* p = start; p < (uintptr_t*)end; p++) {
-        try_mark(p);
-    }
-}
 
-/** Scans the payload of a block searching for pointers to other blocks
-  * @param block to scan
-*/
-static void mark_contents(const block_t* block){
-    uintptr_t* start = (uintptr_t*)(block + 1);
-    uintptr_t* end = (uintptr_t*)((char*)(block + 1) + block->size);
-    scan_range(start, end);
-}
 
 /** Perform sanity checks and tries to determine if a pointer to a block is valid
   * In that case, retrieves the block and marks it
@@ -610,15 +679,42 @@ static void try_mark(const uintptr_t* ptr){
 
     if(!candidate -> marked){
         candidate -> marked = true;
-        GC_LOG_COLLECTOR("Marked block:\n");
+        GC_LOG_COLLECTOR("Marked block:");
         GC_INSPECT_BLOCK_COLLECTOR(candidate);
         mark_contents(candidate);
     }
 }
 
+
+
+
+/** Scans a range of pointers calling try_mark() on each candidate
+  * @param start of the range
+  * @param end of the range
+*/
+static void scan_range(void* start, void* end) {
+    for (uintptr_t* p = start; p < (uintptr_t*)end; p++) {
+        try_mark(p);
+    }
+}
+
+
+
+
+/** Scans the payload of a block searching for pointers to other blocks
+  * @param block to scan
+*/
+static void mark_contents(const block_t* block){
+    uintptr_t* start = (uintptr_t*)(block + 1);
+    uintptr_t* end = (uintptr_t*)((char*)(block + 1) + block->size);
+    scan_range(start, end);
+}
+
+
+
 ///Performs the full mark phase scanning stack, heap, registers and .data segment
 static void gc_mark(void){
-    GC_LOG_COLLECTOR("------ MARK PHARSE STARTED ------\n");
+    GC_LOG_COLLECTOR("------ MARK PHARSE STARTED ------");
     //stack scanning
     void* stack_top = __builtin_frame_address(0);
 
@@ -645,13 +741,13 @@ static void gc_mark(void){
     // globals (.data + .bss scanning)
     scan_range(&__data_start, &_end);
 
-    GC_LOG_COLLECTOR("------MARK PHASE ENDED------\n\n");
+    GC_LOG_COLLECTOR("------MARK PHASE ENDED------\n");
 
 }
 
 ///Perform the sweep phase, clearing non marked blocks
 static void gc_sweep(void){
-    GC_LOG_COLLECTOR("------ SWEEP PHASE STARTED ------\n");
+    GC_LOG_COLLECTOR("------ SWEEP PHASE STARTED ------");
     block_t* current = heap_head;
     while(current){
         if(!current -> free && !current -> marked){
@@ -660,7 +756,7 @@ static void gc_sweep(void){
                 gc_call_finalizer(current);
             }
             else{
-                GC_LOG_COLLECTOR("SWEEPING BLOCK:\n");
+                GC_LOG_COLLECTOR("SWEEPING BLOCK:");
                 GC_INSPECT_BLOCK_COLLECTOR(current);
                 gc_free_no_sanitize(current);
             }
@@ -669,7 +765,7 @@ static void gc_sweep(void){
         current -> marked = false;
         current = current -> next;
     }
-    GC_LOG_COLLECTOR("------SWEEP PHASE ENDED------\n\n");
+    GC_LOG_COLLECTOR("------SWEEP PHASE ENDED------\n");
 }
 
 
@@ -687,13 +783,13 @@ static void gc_sweep(void){
 */
 bool gc_add_finalizer(void* ptr, gc_finalizer_t fn) {
     if(!ptr || !fn){
-        GC_LOG_ERROR("Invald arguments for add_finalizer(ptr, func(void*))\n");
+        GC_LOG_ERROR("Invald arguments in function: 'add_finalizer(ptr, func(void*))'");
         return false;
     }
 
     block_t* block = find_block_containing(ptr);
     if(!block){
-        GC_LOG_ERROR("No block found to bind a finalizer\n");
+        GC_LOG_ERROR("No block found to bind a finalizer in function: 'gc_add_finalizer'");
         return false;
     } 
 
@@ -701,7 +797,7 @@ bool gc_add_finalizer(void* ptr, gc_finalizer_t fn) {
 
     finalizer_entry_t* e = malloc(sizeof(finalizer_entry_t));
     if(!e){
-        GC_LOG_ERROR("STD malloc failed\n");
+        GC_LOG_ERROR("STD malloc failed in function: 'gc_add_finalizer'");
         return false;
     } 
 
@@ -723,13 +819,13 @@ bool gc_add_finalizer(void* ptr, gc_finalizer_t fn) {
 */ 
 bool gc_add_dummy_finalizer(void* ptr) {
     if(!ptr){
-        GC_LOG_ERROR("Null pointer inserted in function: gc_add_debug_finalizer(void* ptr)\n");
+        GC_LOG_ERROR("Null pointer inserted in function: gc_add_debug_finalizer(void* ptr)");
         return false;
     }
 
     block_t* block = find_block_containing(ptr);
     if(!block){
-        GC_LOG_ERROR("No block found to bind a finalizer\n");
+        GC_LOG_ERROR("No block found to bind a finalizer in function: 'gc_add_dummy_finalizer'");
         return false;
     } 
 
@@ -752,15 +848,17 @@ bool gc_add_dummy_finalizer(void* ptr) {
 static void gc_print_finalizers(void){
     finalizer_entry_t* curr = finalizers_head;
     while(curr){
-        GC_LOG_FINALIZER("Found Finalizer within: \n");
+        
+        GC_LOG_FINALIZER("Found Finalizer within:");
         GC_INSPECT_BLOCK_FINALIZER(curr -> ptr);
+        
         curr = curr -> next;
     }
 }
 
 
 static void dummy_finalizer(void* ptr){
-    GC_LOG_FINALIZER("Dummy finalizer called\n");
+    GC_LOG_FINALIZER("Dummy finalizer called from ptr: %p", ptr);
 }
 
 
@@ -773,8 +871,10 @@ static bool gc_call_finalizer(block_t* block){
     finalizer_entry_t* curr = finalizers_head;
     while(curr){
         if(curr -> ptr == block){
-            GC_LOG_FINALIZER("Calling finalizer on:\n");
+
+            GC_LOG_FINALIZER("Calling finalizer on:");
             GC_INSPECT_BLOCK_FINALIZER(block);
+
             curr -> fn(block);
             block -> has_finalized = true;
             return true;
@@ -796,8 +896,10 @@ static bool gc_remove_finalizer(block_t* block){
         finalizer_entry_t* new_head = finalizers_head -> next;
         free(finalizers_head);
         finalizers_head = new_head;
-        GC_LOG_FINALIZER("Removing finalizer from:\n");
+        
+        GC_LOG_FINALIZER("Removing finalizer from:");
         GC_INSPECT_BLOCK_FINALIZER(block);
+        
         return true;
     }
     finalizer_entry_t* curr = finalizers_head;
@@ -806,8 +908,10 @@ static bool gc_remove_finalizer(block_t* block){
             finalizer_entry_t* tmp = curr -> next;
             curr -> next = curr -> next -> next;
             free(tmp);
-            GC_LOG_FINALIZER("Removing Finalizer from:\n");
+            
+            GC_LOG_FINALIZER("Removing Finalizer from:");
             GC_INSPECT_BLOCK_FINALIZER(block); 
+            
             return true;
         }
         curr = curr -> next;
@@ -819,7 +923,9 @@ static bool gc_realloc_finalizer(block_t* old, block_t* new){
     finalizer_entry_t* curr = finalizers_head;
     while(curr){
         if(curr -> ptr == old){
-            GC_LOG_FINALIZER("Relocating finalizer\n");
+
+            GC_LOG_FINALIZER("Relocating finalizer successfully");
+            
             curr -> ptr = new;
             return true;
         }

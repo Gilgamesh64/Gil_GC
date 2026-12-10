@@ -2,7 +2,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include "ggc.h"
+#include "gc.h"
 
 #define LARGE_SIZE (1024 * 1024 * 10) // 10 MB
 #define SMALL_COUNT 100
@@ -252,7 +252,7 @@ void print_prompt() {
 
 // ---------- Main ----------
 int main() {
-    //gc_activate_debug();
+    gc_debug_all();
     int input = 0;
 
     do{
