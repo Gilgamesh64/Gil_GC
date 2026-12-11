@@ -388,11 +388,11 @@ sizeof(block_t) + sizeof(user data). <br>
 <br>
 In the code before, you can see for each block we take the first address of the block (start) and the end of the block (end) <br>
 end is calculated as:<br> 
-`
+```
 (block_t*)start + 1 --which cuts off the header
 (char*)... + current->size --which adds size to the pointer since sizeof(char) is 1B
 (void*)... ---to tell the compiler to shut up on pointer equality comparison
-`
+```
 
 This code works but has such high false positives ratio that makes it not worth it <br>
 As we said the heap is contiguous so between heap_start and heap_end there are only memory block. <br>
