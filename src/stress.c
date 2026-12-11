@@ -105,7 +105,6 @@ void test_cycle() {
 void test_interior_pointer() {
     separator("Interior Pointer");
     char *buf = (char *)gc_malloc(100);
-    if (buf) strcpy(buf, "Hello GC");
 
     buf++;
     gc_cycle();
@@ -642,7 +641,6 @@ int main(int argc, char** argv) {
     //gc_debug_all();
     gc_debug_collector();
     gc_debug_errors();
-    gc_disable_interior_ptr();
 
     if(argc > 1){
         test_run_all_suite();

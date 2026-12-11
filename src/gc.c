@@ -62,11 +62,6 @@ void gc_debug_all(void){
     gc_debug_errors_enabled = true;
 }
 
-static bool disable_interior_ptr = false;
-void gc_disable_interior_ptr(void){ disable_interior_ptr = true; }
-
-static bool disable_depth_ptr = false;
-void gc_disable_depth_ptr(void){ disable_depth_ptr = true; }
 
 static size_t max_heap_size = (size_t) - 1;
 void gc_set_max_heap_size(size_t size){ max_heap_size = size; }
@@ -232,7 +227,7 @@ void* gc_realloc(void* ptr, size_t new_size){
         return NULL;
     }
        
-    block_t* block = disable_interior_ptr ? is_allocated((block_t*)ptr - 1) : find_block_containing((block_t*)ptr - 1);
+    block_t* block = is_allocated((block_t*)ptr - 1);
 
     
     if(!block){
@@ -347,7 +342,7 @@ bool gc_free(const void* ptr) {
     }
 
     
-    block_t* block = disable_interior_ptr ? is_allocated((block_t*)ptr - 1) : find_block_containing((block_t*)ptr - 1);
+    block_t* block = is_allocated((block_t*)ptr - 1);
 
     if(!block){               //TODO: make more polite
         GC_LOG_ALLOC("EROOOR TRIED TO FREE RANDOM ASS POINTER! \nPointer %p was not allocated via gc_malloc() \nYOU STOOPID\n", ptr);
@@ -516,7 +511,6 @@ static block_t* find_block_containing(const void* ptr) {
     while (current) {
         void* start = (void* ) current;
         void* end   = (void* )((char* )((block_t*)start + 1) + current->size);
-
         if (ptr >= start && ptr < end) {
             return current;
         }
@@ -682,10 +676,10 @@ static void try_mark(const uintptr_t* ptr){
     block_t* candidate = (block_t*) *ptr;
     candidate--;
 
-    block_t* block = disable_interior_ptr ? is_allocated(candidate) : find_block_containing(candidate);
+
+    block_t* block = is_allocated(candidate);
 
     if(!block){
-        GC_LOG_COLLECTOR("fake heap pointer found with address: %p", candidate);
         return;
     }
 
@@ -799,7 +793,7 @@ bool gc_add_finalizer(void* ptr, gc_finalizer_t fn) {
         return false;
     }
 
-    block_t* block = find_block_containing(ptr);
+    block_t* block = is_allocated(ptr);
     if(!block){
         GC_LOG_ERROR("No block found to bind a finalizer in function: 'gc_add_finalizer'");
         return false;
@@ -835,7 +829,7 @@ bool gc_add_dummy_finalizer(void* ptr) {
         return false;
     }
 
-    block_t* block = find_block_containing(ptr);
+    block_t* block = is_allocated(ptr);
     if(!block){
         GC_LOG_ERROR("No block found to bind a finalizer in function: 'gc_add_dummy_finalizer'");
         return false;

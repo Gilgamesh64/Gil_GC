@@ -20,9 +20,6 @@ void gc_debug_finalizers(void);
 void gc_debug_errors(void);
 void gc_debug_all(void);
 
-void gc_disable_interior_ptr(void);
-void gc_disable_depth_ptr(void);
-
 void gc_set_max_heap_size(size_t size);
 
 bool gc_add_finalizer(void* ptr, gc_finalizer_t fn);
