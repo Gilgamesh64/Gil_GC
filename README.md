@@ -538,12 +538,12 @@ Still, it's a nice and interesting behavior to note.
 
 
 ## Conclusions
-This Garbage Collector was really a journey and I learnt so much doing it. <br>
-I really hope you too enjoyed this read (I dedicated so much time perfecting this readme) <br>
+This Garbage Collector was a real journey and I learnt so much doing it. <br>
+I really hope you enjoyed this read too (I dedicated so much time perfecting this readme) <br>
 Shoutout to all of my university colleagues who had to bear my continuous rants <br>
 I am doomed to be "the Garbage Collector guy" till the end of times. <br>
 And finally humongous thanks to my gf Alice who more than anyone had to listen me speak about this project all day. <br> 
-She also helped me deliver this readme with a readable structure and english <br>
+She also helped me deliver this readme with some bearable english<br>
 If it wasn't for her, this paper would be an unreadable mess, thank you so much. <br>
 <br>
 Thank you all for your patience. <br>
