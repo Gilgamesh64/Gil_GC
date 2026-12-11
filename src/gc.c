@@ -62,8 +62,8 @@ void gc_debug_all(void){
     gc_debug_errors_enabled = true;
 }
 
-static bool disable_interior_pointers = false;
-void gc_disable_interior_ptr(void){ disable_interior_pointers = true; }
+static bool disable_interior_ptr = false;
+void gc_disable_interior_ptr(void){ disable_interior_ptr = true; }
 
 static bool disable_depth_ptr = false;
 void gc_disable_depth_ptr(void){ disable_depth_ptr = true; }
@@ -83,7 +83,7 @@ static void* request_from_os(const size_t size);
 static block_t* extend_heap(const size_t size);
 static block_t* find_free_block(const size_t size); 
 static block_t* find_block_containing(const void* ptr);
-static bool is_allocated(const block_t* block);
+static block_t* is_allocated(const block_t* block);
 static void try_split_block(block_t* block, size_t size);
 static void coalesce(block_t* block);
 static void gc_free_no_sanitize(block_t* block);
@@ -232,10 +232,17 @@ void* gc_realloc(void* ptr, size_t new_size){
         return NULL;
     }
        
-    block_t* block = (block_t*)ptr - 1;
+    block_t* block = disable_interior_ptr ? is_allocated((block_t*)ptr - 1) : find_block_containing((block_t*)ptr - 1);
 
-    if(!is_allocated(block) || block -> free){
-        GC_LOG_ERROR("ptr is not heap allocated or already free in function: 'gc_realloc'");
+    
+    if(!block){
+        GC_LOG_ERROR("ptr is not heap allocated in function: 'gc_realloc'");
+        return NULL;
+    }
+    
+
+    if(block -> free){
+        GC_LOG_ERROR("ptr is already free in function: 'gc_realloc'");
         return NULL;
     }
     
@@ -339,9 +346,10 @@ bool gc_free(const void* ptr) {
         return false;
     }
 
-    block_t* block = (block_t*)ptr - 1;     //retrieve block header
+    
+    block_t* block = disable_interior_ptr ? is_allocated((block_t*)ptr - 1) : find_block_containing((block_t*)ptr - 1);
 
-    if(!is_allocated(block)){               //TODO: make more polite
+    if(!block){               //TODO: make more polite
         GC_LOG_ALLOC("EROOOR TRIED TO FREE RANDOM ASS POINTER! \nPointer %p was not allocated via gc_malloc() \nYOU STOOPID\n", ptr);
         return false;
     }
@@ -506,8 +514,8 @@ static block_t* find_block_containing(const void* ptr) {
     block_t* current = heap_head;
 
     while (current) {
-        void* start = (void* )(current + 1);
-        void* end   = (void* )((char* )(start) + current->size);
+        void* start = (void* ) current;
+        void* end   = (void* )((char* )((block_t*)start + 1) + current->size);
 
         if (ptr >= start && ptr < end) {
             return current;
@@ -527,13 +535,13 @@ static block_t* find_block_containing(const void* ptr) {
   * @param block to check
   * @return true if the block is allocated, false otherwise
 */
-static bool is_allocated(const block_t* block){
+static block_t* is_allocated(const block_t* block){
     block_t* current = heap_head;
     while (current) {
-        if(!current -> free && current == block) return true;
+        if(!current -> free && current == block) return current;
         current = current->next;
     }
-    return false;
+    return NULL;
 }
 
 
@@ -671,17 +679,21 @@ static void try_mark(const uintptr_t* ptr){
         return;
     }
 
-    block_t* candidate = find_block_containing((void*) *ptr);
+    block_t* candidate = (block_t*) *ptr;
+    candidate--;
 
-    if(!candidate){
+    block_t* block = disable_interior_ptr ? is_allocated(candidate) : find_block_containing(candidate);
+
+    if(!block){
+        GC_LOG_COLLECTOR("fake heap pointer found with address: %p", candidate);
         return;
     }
 
-    if(!candidate -> marked){
-        candidate -> marked = true;
+    if(!block -> marked){
+        block -> marked = true;
         GC_LOG_COLLECTOR("Marked block:");
-        GC_INSPECT_BLOCK_COLLECTOR(candidate);
-        mark_contents(candidate);
+        GC_INSPECT_BLOCK_COLLECTOR(block);
+        mark_contents(block);
     }
 }
 

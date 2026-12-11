@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include "gc.h"
 
 #define LARGE_SIZE (1024 * 1024 * 10) // 10 MB
@@ -106,10 +107,9 @@ void test_interior_pointer() {
     char *buf = (char *)gc_malloc(100);
     if (buf) strcpy(buf, "Hello GC");
 
-    char *mid = buf ? (buf + 3) : NULL;
-    (void)mid;
+    buf++;
     gc_cycle();
-
+    buf = NULL;
     separator("Interior pointer goes out of scope");
 }
 
@@ -637,9 +637,18 @@ void print_prompt() {
 }
 
 // ---------- Main ----------
-int main() {
+int main(int argc, char** argv) {
+    
+    //gc_debug_all();
     gc_debug_collector();
     gc_debug_errors();
+    gc_disable_interior_ptr();
+
+    if(argc > 1){
+        test_run_all_suite();
+        return 0;
+    }
+
     int input = 0;
 
     do {

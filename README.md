@@ -172,8 +172,11 @@ void* stack_top = &a;
 ```
    If I initialize a variable and retrieve its address, it points to the **last created variable**.
    Well duh, there is no way, if I create a variable, a variable gets created. <br>
-   But it's actually the key.<br>
-   This works because as the variable will be created **inside the last possible stack frame**, taking its address means approximating the end of the stack.
+   But it's actually an useful feature we can exploit.<br>
+   Let's say you create a variable, where will this variable be stored? Inside the stack frame of the last function. <br>
+   But luckily, the address range in which the active function lives IS the end of the stack.
+   And there is no way the current function is not the last one on the stack. <br>
+   Meaning the variable lives **inside the last possible stack frame**, taking its address means approximating the end of the stack.
 
 #### Finding the stack bottom
 
@@ -327,11 +330,6 @@ foreach block in heap:
         free
 ```
 
-Yes, that's it bye.<br><br><br>
-What now? It's not cool enough? You wanted some revolutionary algorithm? It's not the place for you then. <br><br><br><br><br>
-Still here? Huh, I suppose I'm gonna make it more complex just for you.<br>
-**coming soon**
-
 ## Final improvements
 
 ### calloc and realloc
@@ -446,11 +444,9 @@ static finalizer_entry_t* finalizers_head;
 ```
 
 Here we can keep track of all finalizers without adding extra memory to all headers.
+ 
 
-
-### Customization options 
-
-## Silly but interesting bugs
+## Silly but interesting bug
 
 ```c
 int* test_allocation(){
