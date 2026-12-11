@@ -352,6 +352,60 @@ arr++; //is allowed
 arr = null; //arr would still be collected
 ```
 
+#### Update
+Actually, after some testing I realized allowing interior pointers is not as easy as it seems. <br>
+The code is simple, usually when i need to check if a pointer is one of my heap allocated pointer I can use the funtion: `is_allocated` <br>
+This function scans the whole list of blocks searching for a block that starts with the correct pointer. <br>
+Each heap pointer can only match to the exact address corresponding to the start of the block. <br>
+Meaning if you perform ptr++ on a heap pointer, it ill not match anymore since it doesn't point to the exact start of a block. <br>
+<br>
+My naive solution (that kinda works but not really) is to check a range of pointers instead of the exact start of the block:<br>
+
+```c
+static block_t* find_block_containing(const void* ptr) {
+    block_t* current = heap_head;
+
+    while (current) {
+        void* start = (void* ) current;
+        void* end   = (void* )((char* )((block_t*)start + 1) + current->size);
+        if (ptr >= start && ptr < end) {
+            return current;
+        }
+
+        current = current->next;
+    }
+
+    return NULL;
+}
+```
+
+Each block in memory is contiguous, meaning after one block, there is always another (between heap borders) <br>
+Each block must also have a start and an end address, between these 2 addresses there is the memory block <br>
+An heap allocated block is stored in memory is memorized as: (because I know you don't remember)<br>
+header + data <br>
+And in terms of bytes: <br>
+sizeof(block_t) + sizeof(user data). <br>
+<br>
+In the code before, you can see for each block we take the first address of the block (start) and the end of the block (end) <br>
+end is calculated as:<br> 
+`
+(block_t*)start + 1 --which cuts off the header
+(char*)... + current->size --which adds size to the pointer since sizeof(char) is 1B
+(void*)... ---to tell the compiler to shut up on pointer equality comparison
+`
+
+This code works but has such high false positives ratio that makes it not worth it <br>
+As we said the heap is contiguous so between heap_start and heap_end there are only memory block. <br>
+Each pointer that ends up pointing between heap borders (because C is C) will end up treated as a valid heap pointer <br>
+As it must point to **some** block in memory, doesn't matter where, but we know it will surely point to one of them, keeping it alive <br>
+This compromise is acceptable since the GC is conservative and I've never encounter someone dead after having too many false positives <br>
+If in the future I'm able to come up with some better strategy to support this feature without flooding myself with false positives I'll bring this feature back <br>
+But for now it'll stay deactivated. <br>
+Yeah... That's the story, apparently I'm no better than those who made the standard library. <br>
+BUT DON'T WORRY, I WILL COME BACK TO THIS.<br>
+
+
+
 ### Finalizers
 Lemme tell you a spooky story: <br>
 Once upon a time there was an object called Timmy. <br>
@@ -449,20 +503,17 @@ Here we can keep track of all finalizers without adding extra memory to all head
 ## Silly but interesting bug
 
 ```c
-int* test_allocation(){
-    volatile int* a = gc_malloc(sizeof(int));
-    return gc_malloc(sizeof(int));
+void test(){
+    int* a = gc_malloc(sizeof(int));
+    int* b = gc_malloc(sizeof(int));
 }
-void test_out_of_scope(){
-    volatile int* b = test_allocation();
-}
-void test_gc(){
-    test_out_of_scope();
+void main(){
+    test();
     gc_cycle();
 }
 ```
 For some reason `gc_cycle()` was marking both a and b even if they both went out of scope.
-And even weirder: calling `print_heap()` in between `test_out_of_scope()` and `gc_cycle()` was working perfectly.
+And even weirder: calling `print_heap()` in between `test()` and `gc_cycle()` was working perfectly.
 So printing the heap made the GC work? Does not make sense.
 And then I thought: "Is it really the print function that makes the GC work correctly?"
 
@@ -473,7 +524,7 @@ void test_new_stack_frame(){
 }
 
 void test_gc(){
-    test_out_of_scope();
+    test();
     test_new_stack_frame();
     gc_cycle();
 }
@@ -483,3 +534,21 @@ Well, when a stack frame ends, all data it contained is NOT deleted, we just mov
 So when we exit a function, all variables contained in it stay written on the stack until another stack frame that overwrites them is created. For this reason calling any function after `test_out_of_scope()` makes the GC work because it overwrites both stack frames of the previous functions! <br>
 Previously I was approximating the top of the stack so it was possible to reach past the stack pointer, finding pointers that were supposedly just been destroyed. After updating the line to find stack borders, the stack to is more precise so this issue doesn't happen now<br> 
 Still, it's a nice and interesting behavior to note.
+
+
+
+## Conclusions
+This Garbage Collector was really a journey and I learnt so much doing it. <br>
+I really hope you too enjoyed this read (I dedicated so much time perfecting this readme) <br>
+Shoutout to all of my university colleagues who had to bear my continuous rants <br>
+I am doomed to be "the Garbage Collector guy" till the end of times. <br>
+And finally humongous thanks to my gf Alice who more than anyone had to listen me speak about this project all day. <br> 
+She also helped me deliver this readme with a readable structure and english <br>
+If it wasn't for her, this paper would be an unreadable mess, thank you so much. <br>
+<br>
+Thank you all for your patience. <br>
+See ya!
+
+
+
+
